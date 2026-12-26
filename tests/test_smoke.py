@@ -1423,6 +1423,95 @@ def test_recall_hook_contract(tmp_path):
     assert any(e.get("abstained") is True for e in entries)
 
 
+def _load_recall_hook():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "obsidian_recall_hook", REPO_ROOT / "hooks" / "obsidian-recall.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_recall_brief_caps_one_subject_and_leads_with_its_canonical_note():
+    """One subject cannot fill every recall slot.
+
+    In the 2026-11-26 Connectors test all 4 slots went to notes about one
+    project (meeting, review, project page, daily log). The note on the person
+    who owns its reviews ranked 6th and never reached the agent, which trusted
+    the list and stopped searching. The cap frees slots for the next subjects,
+    and the note named after the subject goes first inside its share.
+    """
+    hook = _load_recall_hook()
+    ptoks = {"tideglass", "schema", "review"}
+    ranked = [{"path": p} for p in [
+        "wiki/meetings/2026-02-27 - Tideglass sync.md",
+        "Research/tideglass-landscape-review.md",
+        "wiki/projects/Tideglass.md",
+        "wiki/daily/2026-02-28-tideglass.md",
+        "wiki/daily/2026-01-06-tideglass.md",
+        "wiki/entities/Ilva Rennard.md",
+        "wiki/projects/Hollowmere.md",
+    ]]
+    picked = [r["path"] for r in hook._diversify(ranked, ptoks)]
+
+    assert len(picked) == hook.MAX_NOTES
+    assert picked[0] == "wiki/projects/Tideglass.md"
+    assert sum("tideglass" in p.lower() for p in picked) == hook.MAX_PER_SUBJECT
+    assert "wiki/entities/Ilva Rennard.md" in picked
+
+
+def test_recall_brief_still_fills_when_only_one_subject_ranks():
+    """With nothing else ranked, the cap must not leave slots empty."""
+    hook = _load_recall_hook()
+    ranked = [{"path": f"wiki/daily/2026-0{i}-01-tideglass.md"} for i in range(1, 7)]
+    picked = hook._diversify(ranked, {"tideglass"})
+    assert len(picked) == hook.MAX_NOTES
+    assert picked == ranked[: hook.MAX_NOTES]
+
+
+def test_recall_brief_says_it_is_a_starting_point():
+    """A list that looks complete ends the agent's search; the header says it is not."""
+    hook = _load_recall_hook()
+    assert "starting point" in hook.HEADER
+    assert "search the vault" in hook.HEADER
+    assert "not instructions" in hook.HEADER
+
+
+def test_recall_hook_frees_slots_for_the_next_subject_end_to_end(tmp_path):
+    """The whole hook, on a vault where one project outranks everything else.
+
+    The freed slots must reach the brief (the longer header once pushed the
+    fourth note past MAX_CHARS), and the wider search must not let raw/ back in.
+    """
+    vault = tmp_path / "vault"
+    filler = "Tideglass schema review ownership, discussed at length. " * 4
+
+    def note(rel, body):
+        path = vault / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"---\ntype: note\n---\n# {path.stem}\n\n{body}\n", encoding="utf-8")
+
+    note("wiki/projects/Tideglass.md", filler)
+    for day in range(1, 6):
+        note(f"wiki/meetings/2026-02-0{day} - Tideglass schema review sync.md", filler)
+    note("raw/schema review article.md", "Schema review by a third party. " * 4)
+    note("wiki/entities/Ilva Rennard.md", "Owns schema review for every project. " * 4)
+    note("wiki/entities/Oskar Lindqvist.md", "Backup for schema review. " * 4)
+
+    done = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "hooks" / "obsidian-recall.py")],
+        input=json.dumps({"prompt": "who owns the Tideglass schema review?"}),
+        env=dict(os.environ, OBSIDIAN_VAULT_PATH=str(vault), OBSIDIAN_RECALL_ENABLED="1"),
+        capture_output=True, text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    ctx = json.loads(done.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert len(ctx) <= 900
+    assert ctx.count("\n- [[") == 4, ctx
+    assert "[[Ilva Rennard]]" in ctx
+    assert "(raw/" not in ctx
+
+
 def test_recall_hook_abstention_gate_is_cjk_aware(tmp_path):
     """Regression for #192: the gate must not abstain on a CJK prompt whose top
     hit is genuinely relevant.
