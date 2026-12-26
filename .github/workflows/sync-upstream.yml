@@ -1,0 +1,37 @@
+# Keeps this fork's main up to date with the repository it was forked from.
+# Uses GitHub's own "Sync fork" operation: a fast-forward when possible, a merge
+# commit when the fork has commits of its own. It never force-pushes.
+#
+# The run fails, and changes nothing, when:
+# - the merge has conflicts, or
+# - upstream changed a file under .github/workflows, which the built-in token is
+#   not allowed to write.
+# In both cases, use the "Sync fork" button on the repository's front page.
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: "43 5 * * 1" # Mondays 05:43 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write # update main
+
+concurrency:
+  group: sync-upstream
+
+jobs:
+  sync:
+    # Only a fork has an upstream to sync from.
+    if: github.repository != 'eugeniughelbur/obsidian-second-brain'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge upstream into main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if ! gh api -X POST "repos/$REPO/merge-upstream" -f branch=main; then
+            echo "::error::Sync failed, main is unchanged. Use the Sync fork button on the repository page."
+            exit 1
+          fi
