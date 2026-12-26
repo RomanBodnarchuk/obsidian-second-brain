@@ -187,10 +187,13 @@ def main() -> int:
     for r in results:
         line = f"- [[{r.get('title', r['path'])}]] ({r['path']})"
         snippet = str(r.get("snippet") or "").strip().replace("\n", " ")
-        if snippet:
-            line += f" - {snippet[:110]}"
-        if sum(len(x) + 1 for x in lines) + len(line) > MAX_CHARS:
+        # Near the budget, shorten the snippet before giving up the slot: the note's
+        # name is what tells the agent it exists.
+        room = MAX_CHARS - sum(len(x) + 1 for x in lines) - len(line)
+        if room < 0:
             break
+        if snippet and room > 3:
+            line += f" - {snippet[:min(110, room - 3)]}"
         lines.append(line)
 
     brief = "\n".join(lines)
